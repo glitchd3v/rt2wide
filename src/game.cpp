@@ -676,7 +676,7 @@ static void install_layout_hook() {
 
 // One-byte opcodes with a 32-bit immediate operand; kModRmEsi is the byte after 0x81 in
 // "op esi, imm32" (/0 = add); the two kModRmCmp ones likewise for "cmp ecx/edx, imm32".
-enum { kPushImm32 = 0x68, kMovEdxImm32 = 0xBA, kAddEaxImm32 = 0x05, kModRmEsi = 0xC6, kCallRel32 = 0xE8,
+enum { kPushImm32 = 0x68, kMovEdxImm32 = 0xBA, kAddEaxImm32 = 0x05, kModRmEsi = 0xC6, kCallRel32 = 0xE8, kJmpRel32 = 0xE9,
        kModRmCmpEcx = 0xF9, kModRmCmpEdx = 0xFA };
 
 static bool is_imm32(uintptr_t va, uint8_t opcode, uint32_t value) {
@@ -777,9 +777,7 @@ static const uintptr_t kScreen8Bit = 0x55d21c;
 static const uintptr_t kClipLeft = 0x57aab8, kClipTop = 0x57aab4, kClipRight = 0x57aaa4, kClipBottom = 0x57aaa0;
 typedef void(__fastcall* PageDrawFn)(int id, int edx, int, int, int x, int y, int w, int h, int);
 
-static void __stdcall page_draw(uint8_t* control, PageDrawFn draw, int id, int x, int y, int w, int h, int z) {
-    uint8_t* win = *(uint8_t**)(control + 0x4f);
-    if (!is_centred_page(win)) { draw(id, -1, 0, -1, x, y, w, h, z); return; }
+static void draw_in_page_coords(uint8_t* win, PageDrawFn draw, int id, int edx, int a, int b, int x, int y, int w, int h, int z) {
     int ox = *(int*)(win + 0x11), oy = *(int*)(win + 0x15);
     uint8_t** pixels = (uint8_t**)(kScreen + 0x19);
     int* clip[] = {(int*)kClipLeft, (int*)kClipRight, (int*)kClipTop, (int*)kClipBottom};
@@ -789,9 +787,15 @@ static void __stdcall page_draw(uint8_t* control, PageDrawFn draw, int id, int x
     int bpp = *(int*)kScreen8Bit ? 1 : 2;
     *pixels += ((intptr_t)oy * *(int*)(kScreen + 0x11) + ox) * bpp;
     for (int i = 0; i < 4; i++) *clip[i] -= i < 2 ? ox : oy;
-    draw(id, -1, 0, -1, x - ox, y - oy, w, h, z);
+    draw(id, edx, a, b, x - ox, y - oy, w, h, z);
     *pixels = saved_pixels;
     for (int i = 0; i < 4; i++) *clip[i] = saved_clip[i];
+}
+
+static void __stdcall page_draw(uint8_t* control, PageDrawFn draw, int id, int x, int y, int w, int h, int z) {
+    uint8_t* win = *(uint8_t**)(control + 0x4f);
+    if (is_centred_page(win)) draw_in_page_coords(win, draw, id, -1, 0, -1, x, y, w, h, z);
+    else draw(id, -1, 0, -1, x, y, w, h, z);
 }
 
 static void* g_page_draw = (void*)page_draw;
@@ -819,6 +823,34 @@ static void page_draws_in_page_coords() {
     VirtualProtect(p, sizeof(kPageDrawCode), old, &old);
     FlushInstructionCache(GetCurrentProcess(), p, sizeof(kPageDrawCode));
     log_line("Game: page draws given page coordinates");
+}
+
+// The rows of the station list page (statnlst.win) are drawn by the same code as the supply and
+// demand of other station views. It places the supply relative to the row, but the demand and
+// the From/To columns at fixed positions of the page. The rows belong to a list box, whose
+// callback does not go through kPageDrawCall, so they get page coordinates here. The panel on
+// the map and the train orders set a flag and use layouts relative to the row.
+static const uintptr_t kStationRowJump = 0x402437, kStationRow = 0x4c1080;
+static const uintptr_t kStationListPage = 0x574cc0, kScreenId = 0x566e14;
+static const uintptr_t kRowInPanel = 0x577d7c, kRowInOrders = 0x579630;
+enum { kStationListScreen = 6 };
+
+static void __fastcall h_station_row(int id, int edx, int a, int b, int x, int y, int w, int h, int z) {
+    uint8_t* page = *(uint8_t**)kStationListPage;
+    PageDrawFn draw = (PageDrawFn)kStationRow;
+    if (*(int*)kScreenId == kStationListScreen && !*(int*)kRowInPanel && !*(int*)kRowInOrders && is_centred_page(page))
+        draw_in_page_coords(page, draw, id, edx, a, b, x, y, w, h, z);
+    else
+        draw(id, edx, a, b, x, y, w, h, z);
+}
+
+static void station_rows_in_page_coords() {
+    if (!is_imm32(kStationRowJump, kJmpRel32, (uint32_t)(kStationRow - (kStationRowJump + 5)))) {
+        log_line("Game: station list rows not recognised, left as is");
+        return;
+    }
+    patch_imm32(kStationRowJump, (uint32_t)((uintptr_t)h_station_row - (kStationRowJump + 5)));
+    log_line("Game: station list rows given page coordinates");
 }
 
 // While a full-screen page is open the game hides mainwin (window +0x49 = 0), as the page covers
@@ -990,6 +1022,7 @@ void game_on_display_probe() {
         widen_map_drag(w, h);
         page_events_in_page_coords();
         page_draws_in_page_coords();
+        station_rows_in_page_coords();
         keep_backdrop_of_pages();
     }
 }
