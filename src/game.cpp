@@ -158,7 +158,7 @@ static uint8_t* sprite_encode(const int16_t* px, int w, int h) {
         int last = w;
         while (last > 0 && row[last - 1] < 0) last--;
         bool final_row = y == h - 1;
-        if (last == 0 && !final_row) { *o++ = 1; continue; }
+        if (last == 0 && !final_row) { *o++ = 2; *o++ = 0; continue; }  // the drawer needs the 00
         uint8_t* start = o;
         o += 2;
         for (int x = 0; x < last;) {
@@ -336,6 +336,32 @@ static bool split_panel_sprite(uint8_t* img, int sprite, int dx) {
     return ok;
 }
 
+// The frame around the enlarged list (mwexpand.imb sprite 0, drawn at x 241) also has the
+// outer walls that stand against the minimap and logo frames at 1024x768. With the sections
+// apart they would hang beside the list, so only the columns of the centre section are kept.
+static const int kListFrame = 338, kListFrameX = 241, kListFrameW = 537;
+
+static bool trim_list_frame(uint8_t* c) {
+    uint8_t* img = control_image(c);
+    if (!img || *(int*)(img + 0x09) != kListFrameX || *(int*)(img + 0x11) != kListFrameW) return false;
+    int w = kListFrameW, h = *(int*)(img + 0x15);
+    int16_t* px = (int16_t*)malloc(sizeof(int16_t) * w * h);
+    bool ok = px && sprite_decode(img, px);
+    if (ok) {
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+                if (x < kCutLeft - kListFrameX || x >= kCutRight - kListFrameX) px[y * w + x] = -1;
+        uint8_t* enc = sprite_encode(px, w, h);
+        ok = enc != nullptr;
+        if (ok) {
+            game_free(*(uint8_t**)(img + 0x19));
+            *(uint8_t**)(img + 0x19) = enc;
+        }
+    }
+    free(px);
+    return ok;
+}
+
 static int screen_dx() { return *(int*)kScreenWidth - 1024; }
 static int screen_dy() { return *(int*)kScreenHeight - 768; }
 
@@ -416,6 +442,8 @@ static void widen_mainwin(uint8_t* win) {
             ny = y + control_vshift(c, dy);
             if (id == 255) nw = w + dx;  // ticker text
         }
+        if (id == kListFrame && dx > 0 && !trim_list_frame(c))
+            log_line("Game: list frame sprite not recognised, left untrimmed");
         if (nx == x && ny == y && nw == w && nh == h) continue;
         ctl16(c, 0x0b) = (int16_t)nx;
         ctl16(c, 0x0d) = (int16_t)ny;
