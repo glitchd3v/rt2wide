@@ -978,6 +978,24 @@ static void fix_campaign_page() {
     log_line("Game: campaign page redraws and scrolls on the whole screen");
 }
 
+// The credits (credits.win) scroll by redrawing the area of their text, at page coordinates
+// instead of screen coordinates, so on a larger screen only the text's first letters fell in it.
+static const uintptr_t kCreditsRedrawCall = 0x44e76f;
+
+static void __fastcall h_credits_redraw(int left, int top, int right, int bottom, int a) {
+    int ox = screen_dx() / 2, oy = screen_dy() / 2;
+    ((InvalidateFn)kInvalidate)(left + ox, top + oy, right + ox, bottom + oy, a);
+}
+
+static void fix_credits() {
+    if (!is_imm32(kCreditsRedrawCall, kCallRel32, (uint32_t)(kInvalidate - (kCreditsRedrawCall + 5)))) {
+        log_line("Game: credits not recognised, left as is");
+        return;
+    }
+    patch_imm32(kCreditsRedrawCall, (uint32_t)((uintptr_t)h_credits_redraw - (kCreditsRedrawCall + 5)));
+    log_line("Game: credits redrawn at the page's position");
+}
+
 // While a full-screen page is open the game hides mainwin (window +0x49 = 0), as the page covers
 // all of a 1024x768 screen. Around a centred page the old picture stays, and with nothing
 // drawing there a dialog dragged across it would leave a trail. The redraw (0x502200) draws the
@@ -1218,6 +1236,7 @@ void game_on_display_probe() {
         page_draws_in_page_coords();
         station_rows_in_page_coords();
         fix_campaign_page();
+        fix_credits();
         keep_backdrop_of_pages();
     }
 }
