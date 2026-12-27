@@ -39,6 +39,7 @@ void config_load() {
     else if (ini_equals("display", "cinematics", "fit", "stretch", path)) g_cfg.cinematics = Cinematics::Stretch;
     else if (ini_equals("display", "cinematics", "fit", "crop", path)) g_cfg.cinematics = Cinematics::Crop;
     else g_cfg.cinematics = Cinematics::Fit;
+    g_cfg.scanlines = GetPrivateProfileIntA("display", "scanlines", 0, path) != 0;
     g_cfg.linear_filter = !ini_equals("display", "filter", "linear", "nearest", path);
     g_cfg.vsync = GetPrivateProfileIntA("display", "vsync", 1, path) != 0;
     g_cfg.wide = !ini_equals("display", "mode", "wide", "classic", path);

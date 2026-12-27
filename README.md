@@ -67,6 +67,7 @@ Close the game and run `ROLLBACK.cmd`. It removes the mod's files, restores any 
 | `[display] renderer` | `opengl` | `opengl`, or `gdi` as a fallback if OpenGL misbehaves |
 | `[display] scaling` | `aspect` | `aspect` is as large as fits without distortion, `integer` uses whole-number scales only (sharpest, smaller picture), `stretch` fills the screen with distortion |
 | `[display] cinematics` | `fit` | Full-screen movies in wide mode: `fit` shows the whole picture as large as possible with black bars, `crop` fills the screen and cuts off what does not fit, `stretch` fills the screen with distortion, `center` keeps the original 640x480 size |
+| `[display] scanlines` | `0` | The campaign movies were made with a black line under every picture line. In wide mode, `0` fills these lines for a brighter picture, `1` keeps them for the original look |
 | `[display] filter` | `linear` | `linear` is smooth, `nearest` is sharp and blocky |
 | `[display] vsync` | `1` | `0` turns vertical sync off (OpenGL renderer only) |
 | `[debug] log` | `1` | Writes `rt2wide.log` in the game folder; `0` turns it off |

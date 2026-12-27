@@ -17,6 +17,7 @@ struct Config {
     Renderer renderer = Renderer::OpenGL;
     Scaling scaling = Scaling::Aspect;
     Cinematics cinematics = Cinematics::Fit;
+    bool scanlines = false;  // black lines over the campaign movies, as in the original
     bool linear_filter = true;
     bool vsync = true;
     // wide: run the game in its own resizable windowed mode at a monitor-shaped logical size.

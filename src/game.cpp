@@ -31,6 +31,8 @@ static const Signature kSignatures[] = {
 };
 
 static const uintptr_t kScreen = 0x57ab88;  // the screen surface
+// The area being redrawn (inclusive).
+static const uintptr_t kClipLeft = 0x57aab8, kClipTop = 0x57aab4, kClipRight = 0x57aaa4, kClipBottom = 0x57aaa0;
 static const uintptr_t kScreenWidth = 0x57ab99;
 static const uintptr_t kScreenHeight = 0x57ab9d;
 static const uintptr_t kUiWindowLoad = 0x507600;
@@ -580,20 +582,48 @@ static void __fastcall h_movie_backdrop(int id, int edx, int a, int b, int x, in
     if (right < sw) fill(screen, right, y0, sw - 1, y1);
 }
 
-// The campaign movies only decode every other line and leave the rest black. That is how they
-// look at their original size, but scaled up the gaps turn into uneven stripes, so there each
-// missing line repeats the one above it.
+// The campaign movies only decode every other line and leave the rest black, on purpose (the
+// Smacker file is marked for it). Scaled up, the gaps would turn into uneven stripes, so each
+// missing line repeats the one above it, and with [display] scanlines h_draw_movie puts even black
+// lines over the scaled picture.
+static bool has_scanlines(const void* smk) { return (((const int*)smk)[5] & kSmackerInterlaced) != 0; }
+
 void game_movie_frame(const void* smk) {
     uint8_t* win = g_movie_page;
     if (!win || win != *(uint8_t**)kMovieWindow) return;
     uint8_t* movie = find_control(win, kMovieControl);
-    if (!movie || *(const void**)(movie + 0xaf) != smk || !*(int*)(movie + 0x7f)) return;
+    if (!movie || *(const void**)(movie + 0xaf) != smk || !has_scanlines(smk)) return;
     const int* info = (const int*)smk;
-    if (!(info[5] & kSmackerInterlaced)) return;
     uint8_t* frame = *(uint8_t**)(movie + 0xb3);
     int pitch = ctl16(movie, 0x0f), rows = ctl16(movie, 0x11);
     if (!frame || info[1] > pitch || info[2] > rows) return;
     for (int y = 0; y + 1 < info[2]; y += 2) memcpy(frame + (y + 1) * pitch, frame + y * pitch, info[1]);
+}
+
+// The movie control's draw method, called for one area at a time (kClip...). A picture
+// line and the black line under it are equally high, a whole number of pixels near the movie's
+// scale. At the original size that is one pixel each, as the game shows it.
+static const uintptr_t kDrawMovieSlot = 0x537ba4, kDrawMovie = 0x503b20;
+typedef void(__fastcall* DrawMovieFn)(uint8_t* c);
+
+static void __fastcall h_draw_movie(uint8_t* c) {
+    ((DrawMovieFn)kDrawMovie)(c);
+    uint8_t* win = g_movie_page;
+    if (!win || win != *(uint8_t**)kMovieWindow || c != find_control(win, kMovieControl)) return;
+    const int* info = *(const int**)(c + 0xaf);
+    if (!info || info[2] <= 0 || !has_scanlines(info)) return;
+    int x0 = ctl16(c, 0x0b), y0 = ctl16(c, 0x0d), x1 = x0 + ctl16(c, 0x0f) - 1, h = ctl16(c, 0x11);
+    int left = *(int*)kClipLeft > x0 ? *(int*)kClipLeft : x0, right = *(int*)kClipRight < x1 ? *(int*)kClipRight : x1;
+    int top = *(int*)kClipTop, bottom = *(int*)kClipBottom;
+    if (left > right) return;
+    int line = (h + info[2] / 2) / info[2];
+    if (line < 1) line = 1;
+    for (int y = y0 + line; y < y0 + h; y += 2 * line) {
+        int from = y > top ? y : top, to = y + line - 1;
+        if (to > y0 + h - 1) to = y0 + h - 1;
+        if (to > bottom) to = bottom;
+        if (from <= to) ((FillRectFn)kFillRect)((void*)kScreen, left, from, right, to);
+    }
 }
 
 // Asks for a part of the screen to be redrawn (inclusive).
@@ -747,6 +777,15 @@ static void install_movie_hook() {
     }
     o_movie_backdrop = (MovieBackdropFn)hook_code(kMovieBackdrop, kMovieBackdropPrologue, (void*)h_movie_backdrop);
     patch_imm32(kMovieCloseCall, (uint32_t)((uintptr_t)h_close_movie - (kMovieCloseCall + 5)));
+
+    if (!g_cfg.scanlines) return;
+    uintptr_t* draw = (uintptr_t*)kDrawMovieSlot;
+    if (*draw != kDrawMovie) { log_line("Game: movie drawing not recognised, no scanlines"); return; }
+    DWORD old;
+    VirtualProtect(draw, sizeof(*draw), PAGE_READWRITE, &old);
+    *draw = (uintptr_t)h_draw_movie;
+    VirtualProtect(draw, sizeof(*draw), old, &old);
+    log_line("Game: campaign movies keep their scanlines");
 }
 
 // UI events carry the mouse position in screen coordinates (+0x14/+0x18) and +0x1c the
@@ -805,7 +844,6 @@ static void page_events_in_page_coords() {
 static const uintptr_t kPageDrawCall = 0x50b4a5;
 static const uint8_t kPageDrawCode[] = {0x6A, 0xFF, 0x6A, 0x00, 0x83, 0xCA, 0xFF, 0xFF, 0xD7};  // push -1; push 0; or edx,-1; call edi
 static const uintptr_t kScreen8Bit = 0x55d21c;
-static const uintptr_t kClipLeft = 0x57aab8, kClipTop = 0x57aab4, kClipRight = 0x57aaa4, kClipBottom = 0x57aaa0;
 typedef void(__fastcall* PageDrawFn)(int id, int edx, int, int, int x, int y, int w, int h, int);
 
 static void draw_in_page_coords(uint8_t* win, PageDrawFn draw, int id, int edx, int a, int b, int x, int y, int w, int h, int z) {
