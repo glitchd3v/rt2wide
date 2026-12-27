@@ -81,7 +81,7 @@ void game_log_settings(const char* when) {
 // Window object: +0x09 width, +0x19/+0x55 copies of it, +0x61 first control.
 // Control object: +0x04 id (u16), +0x06 type (u16), +0x0b/+0x0d/+0x0f/+0x11 x/y/w/h (i16),
 // +0x57 next control, +0x5b sprite bank. Map view (type 0x10): +0x8b/+0x8f viewport
-// width/height. Image (type 4): +0x7b sprite record.
+// width/height. Image (type 4): +0x7b sprite record, +0x89/+0x8d minus the sprite's x/y.
 
 static int16_t& ctl16(uint8_t* c, int off) { return *(int16_t*)(c + off); }
 
@@ -367,23 +367,26 @@ static int screen_dy() { return *(int*)kScreenHeight - 768; }
 
 // Frame sprites (ids 334-336) get their bank from code after the layout loads (mwfrme,
 // mwfrms or mwfrmm.imb by game mode) and take their rect from the sprite.
-// Sprites 0-3 are the toolbar column, the right edge tab, the strip and the panel; the y they
-// were drawn for is checked so a bank that stays loaded is only moved once.
+// Sprites 0-3 are the toolbar column, the right edge tab, the strip and the panel. The tab is a
+// second toolbar column in mwfrme (the editor) and mwfrms, so its size differs, but its right and
+// bottom edges do not. The edges they were drawn for are checked so a bank that stays loaded is
+// only moved once.
 static void fix_frame_control(uint8_t* c, int dx, int dy) {
-    static const int kFrameY[] = {6, 353, 403, 508};
+    static const int kFrameBottom[] = {403, 403, 508, 768};
     uint16_t id = *(uint16_t*)(c + 0x04);
     uint8_t* img = control_image(c);
     if (!img || id < 333 || id > 336) return;
     int sprite = id - 333;
-    if (*(int*)(img + 0x0d) == kFrameY[sprite]) {
-        *(int*)(img + 0x0d) += dy;
-        if (sprite == 1) *(int*)(img + 0x09) += dx;
-    }
+    if (*(int*)(img + 0x0d) + *(int*)(img + 0x15) == kFrameBottom[sprite]) *(int*)(img + 0x0d) += dy;
+    if (sprite == 1 && *(int*)(img + 0x09) + *(int*)(img + 0x11) == 1024) *(int*)(img + 0x09) += dx;
     if ((sprite == 2 || sprite == 3) && !split_panel_sprite(img, sprite, dx))
         log_line("Game: frame sprite %u not recognised, left unsplit", id);
     ctl16(c, 0x0b) = (int16_t)*(int*)(img + 0x09);
     ctl16(c, 0x0d) = (int16_t)*(int*)(img + 0x0d);
     ctl16(c, 0x0f) = (int16_t)*(int*)(img + 0x11);
+    // The sprite is drawn at the rect plus this offset plus its own x/y (set at 0x50b170).
+    *(int*)(c + 0x89) = -*(int*)(img + 0x09);
+    *(int*)(c + 0x8d) = -*(int*)(img + 0x0d);
 }
 
 // How far a control of the 1024x768 layout moves, for controls that keep their size. On a
@@ -676,8 +679,8 @@ static void install_layout_hook() {
 
 // One-byte opcodes with a 32-bit immediate operand; kModRmEsi is the byte after 0x81 in
 // "op esi, imm32" (/0 = add); the two kModRmCmp ones likewise for "cmp ecx/edx, imm32".
-enum { kPushImm32 = 0x68, kMovEdxImm32 = 0xBA, kAddEaxImm32 = 0x05, kModRmEsi = 0xC6, kCallRel32 = 0xE8, kJmpRel32 = 0xE9,
-       kModRmCmpEcx = 0xF9, kModRmCmpEdx = 0xFA };
+enum { kPushImm32 = 0x68, kMovEdxImm32 = 0xBA, kAddEaxImm32 = 0x05, kMovEaxImm32 = 0xB8, kMovEsiImm32 = 0xBE,
+       kModRmEsi = 0xC6, kCallRel32 = 0xE8, kJmpRel32 = 0xE9, kModRmCmpEcx = 0xF9, kModRmCmpEdx = 0xFA };
 
 static bool is_imm32(uintptr_t va, uint8_t opcode, uint32_t value) {
     const uint8_t* p = (const uint8_t*)va;
@@ -1074,16 +1077,21 @@ static void centre_flash_message(int screen_w, int screen_h) {
 
 // The in-game speed slider sits on the frame tab at a fixed top of 370, added in both where
 // the thumb is placed (add esi, 0x172) and where a click on the slider becomes a speed
-// (add eax, 0x172). The tab moves down with the HUD, so the slider moves with it.
+// (add eax, 0x172). In the editor the top is 80 instead (mov esi, 0x50 and mov eax, 0x50). The
+// tab moves down with the HUD, so the slider moves with it.
 static void move_speed_slider(int dy) {
     const uintptr_t kPlaceThumb = 0x47e0e2, kReadClick = 0x47be50;
+    const uintptr_t kPlaceThumbEditor = 0x47e0cb, kReadClickEditor = 0x47aecb;
     if (*(const uint8_t*)kPlaceThumb != 0x81 || !is_imm32(kPlaceThumb + 1, kModRmEsi, 0x172) ||
-        !is_imm32(kReadClick, kAddEaxImm32, 0x172)) {
+        !is_imm32(kReadClick, kAddEaxImm32, 0x172) || !is_imm32(kPlaceThumbEditor, kMovEsiImm32, 0x50) ||
+        !is_imm32(kReadClickEditor, kMovEaxImm32, 0x50)) {
         log_line("Game: speed slider not recognised, left as is");
         return;
     }
     patch_imm32(kPlaceThumb + 1, 0x172u + dy);
     patch_imm32(kReadClick, 0x172u + dy);
+    patch_imm32(kPlaceThumbEditor, 0x50u + dy);
+    patch_imm32(kReadClickEditor, 0x50u + dy);
     log_line("Game: speed slider moved down %d", dy);
 }
 
