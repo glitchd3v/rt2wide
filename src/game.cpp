@@ -1110,6 +1110,34 @@ static void widen_map_drag(int screen_w, int screen_h) {
     log_line("Game: map dragging works on the whole screen");
 }
 
+// Before the map is drawn, 0x4207a0 fills what lies outside its four edges with black. An edge
+// that leaves the view at its side needs the whole width beyond that point filled. For the lower
+// right edge, leaving on the left, the game passes the wrong ends of the clipped line and fills a
+// strip one pixel wide, so the underside of the map leaves a trail when it is dragged up. On entry
+// the line runs from (esp+0x18, esp+0x10) to (esp+0x1c, esp+0x14), edx is the left of the view and
+// eax its bottom; the call that follows takes (edx, top, right, bottom).
+static void fix_map_edge() {
+    static const uint8_t kGame[] = {0x3B, 0xF8,              // cmp edi, eax
+                                    0x7D, 0x02,              // jge +2
+                                    0x8B, 0xC7,              // mov eax, edi
+                                    0x8B, 0x4C, 0x24, 0x10,  // mov ecx, [esp+0x10]
+                                    0x50, 0x41, 0x56, 0x51}; // push eax; inc ecx; push esi; push ecx
+    static const uint8_t kFixed[] = {0x8B, 0x4C, 0x24, 0x14, // mov ecx, [esp+0x14]
+                                     0x41, 0x50,             // inc ecx; push eax
+                                     0xFF, 0x74, 0x24, 0x1C, // push [esp+0x1c], 0x18 before the push
+                                     0x51,                   // push ecx
+                                     0x90, 0x90, 0x90};
+    static_assert(sizeof(kGame) == sizeof(kFixed), "patched in place");
+    uint8_t* p = (uint8_t*)0x420a86;
+    if (memcmp(p, kGame, sizeof(kGame)) != 0) { log_line("Game: map edge not recognised, left as is"); return; }
+    DWORD old;
+    VirtualProtect(p, sizeof(kFixed), PAGE_EXECUTE_READWRITE, &old);
+    memcpy(p, kFixed, sizeof(kFixed));
+    VirtualProtect(p, sizeof(kFixed), old, &old);
+    FlushInstructionCache(GetCurrentProcess(), p, sizeof(kFixed));
+    log_line("Game: area below the map is cleared");
+}
+
 // The minimap's grain is computed per pixel, with each row y shifted by
 // (y * 0x5744e7) % max(713 - y, 1). The original minimap ends at row 711; moved further down,
 // every row gets shift 0 and the grain turns into vertical lines. Moving the 713 (mov edx,
@@ -1142,6 +1170,7 @@ void game_on_display_probe() {
     game_log_settings("forced wide");
     install_layout_hook();
     install_movie_hook();
+    fix_map_edge();
     if (w > 1024 || h > 768) centre_flash_message(w, h);
     if (h > 768) {
         move_speed_slider(h - 768);
