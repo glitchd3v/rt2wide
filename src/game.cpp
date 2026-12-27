@@ -596,6 +596,10 @@ void game_movie_frame(const void* smk) {
     for (int y = 0; y + 1 < info[2]; y += 2) memcpy(frame + (y + 1) * pitch, frame + y * pitch, info[1]);
 }
 
+// Asks for a part of the screen to be redrawn (inclusive).
+static const uintptr_t kInvalidate = 0x502860;
+typedef void(__fastcall* InvalidateFn)(int left, int top, int right, int bottom, int);
+
 typedef void*(__fastcall* UiWindowLoadFn)(void* win, void* edx, int x, int y, const char* name);
 static UiWindowLoadFn o_ui_window_load;
 
@@ -613,6 +617,23 @@ static const struct { const char* name; int w; } kDialogs[] = {
     {"paper.win", 771},    {"settings.win", 774}, {"trainbuy.win", 774}, {"winlose.win", 598},
     {"yearend.win", 521},
 };
+
+// Pages that follow a game instead of lying over it. Opening one redraws only its own area, which
+// used to be the whole screen; now the last game would stay visible around it, so the rest of
+// the screen is redrawn too, in black.
+static const char* const kMenuPages[] = {
+    "campaign.win", "credits.win", "hiscore.win", "setup.win", "setupg.win", "setupl.win",
+};
+// The window of each, as they can lie over one another (the high scores over the main menu).
+static void* g_menu_pages[sizeof(kMenuPages) / sizeof(kMenuPages[0])];
+
+// The place of a page's window in g_menu_pages, or null if it isn't a menu page.
+static void** menu_page_slot(const char* name) {
+    if (!name) return nullptr;
+    for (size_t i = 0; i < sizeof(kMenuPages) / sizeof(kMenuPages[0]); i++)
+        if (_stricmp(name, kMenuPages[i]) == 0) return &g_menu_pages[i];
+    return nullptr;
+}
 
 // Whether a window was placed for 1024x768. Dialogs the game centres on the real screen
 // itself sit about dx/2 further right; those are left alone in both directions.
@@ -642,11 +663,18 @@ static void* __fastcall h_ui_window_load(void* win, void* edx, int x, int y, con
           centre ? " -> centred" : hud ? " -> moved with the HUD" : "");
     if (win == g_mainwin) g_mainwin = nullptr;
     if (win == g_movie_page) g_movie_page = nullptr;
+    for (void*& page : g_menu_pages)
+        if (win == page) page = nullptr;
     int nx = centre ? x + dx / 2 : hud ? section_shift(x, dx) + x : x;
     int ny = centre ? y + dy / 2 : hud ? y + dy : y;
     void* r = o_ui_window_load(win, edx, nx, ny, name);
     if (name && _stricmp(name, "mainwin.win") == 0) widen_mainwin((uint8_t*)win);
     if (name && _stricmp(name, "smackwi2.win") == 0) lay_out_movie_page((uint8_t*)win);
+    void** menu_page = centre ? menu_page_slot(name) : nullptr;
+    if (menu_page) {
+        *menu_page = win;
+        ((InvalidateFn)kInvalidate)(0, 0, 1023 + dx, 767 + dy, 0);
+    }
     return r;
 }
 
@@ -868,14 +896,13 @@ static void station_rows_in_page_coords() {
 //   edge, so they wrap anew at every step while their board comes in from the right, as in the
 //   original. They keep their own width instead.
 static const uintptr_t kCampaignPage = 0x574ce8;
-static const uintptr_t kBoardRedrawCall = 0x40f9f4, kInvalidate = 0x502860;
+static const uintptr_t kBoardRedrawCall = 0x40f9f4;
 static const uintptr_t kCampaignEdgeJump = 0x401da2, kCampaignEdge = 0x410cc0;
 static const uintptr_t kCampaignScrollBy = 0x410bf0;
 static const uint8_t kCampaignScrollByCode[] = {0xA1, 0x04, 0x50, 0x56, 0x00, 0x56, 0x8D, 0x34, 0x08};
 static const int kCampaignStripTop = 6, kCampaignStripBottom = 761;
 static const int kCampaignSpeed = 1500;  // pixels per second
 enum { kEdgeRight = 2 };
-typedef void(__fastcall* InvalidateFn)(int left, int top, int right, int bottom, int);
 typedef void(__fastcall* CampaignScrollByFn)(int dx);
 static const uintptr_t kOptionTextCall = 0x5080fa, kDrawText = 0x4f3180;
 typedef void(__fastcall* DrawTextFn)(void* font, int, void* screen, const char* text, int x, int y, int w, int h,
@@ -924,11 +951,12 @@ void game_map_mouse(POINT* pt) {
     int left = *(const int*)(page + 0x01), top = *(const int*)(page + 0x05);
     if (pt->x >= left && pt->x < left + 1024) return;
     int n = 0;
-    // Not under a dialog. The narration's movie window, a dot at (0,0), does not count.
-    for (const uint8_t* w = *(uint8_t**)kWindowList; w && n < 64; w = *(uint8_t**)(w + 0x51), n++) {
+    // Not under a dialog in front of the page. Behind it the last game's mainwin may still be open.
+    // The narration's movie window, a dot at (0,0), does not count.
+    for (const uint8_t* w = *(uint8_t**)kWindowList; w && w != page && n < 64; w = *(uint8_t**)(w + 0x51), n++) {
         if (*(const int*)(w + 0x09) < 32) continue;
         int x = pt->x - *(const int*)(w + 0x01), y = pt->y - *(const int*)(w + 0x05);
-        if (w != page && x >= 0 && y >= 0 && x < *(const int*)(w + 0x09) && y < *(const int*)(w + 0x0d)) return;
+        if (x >= 0 && y >= 0 && x < *(const int*)(w + 0x09) && y < *(const int*)(w + 0x0d)) return;
     }
     pt->x = pt->x < left ? left : left + 1023;
     if (pt->y < top + kCampaignStripTop) pt->y = top + kCampaignStripTop;
@@ -956,7 +984,7 @@ static void fix_campaign_page() {
 // windows back to front (first at kBackWindow, +0x4d next) at kDrawWindowCall, clipped to the
 // areas listed at kDirtyAreas (+0 left, +4 top, +8 right, +0xc bottom, inclusive, +0x10 next).
 // What mainwin draws is copied there, and the copy fills those areas while mainwin is hidden.
-// Without a mainwin, in the menus, they are filled black.
+// Without a mainwin, or with a menu page open, they are filled black.
 static const uintptr_t kDrawWindowCall = 0x50237d, kDrawWindow = 0x5070a0;
 static const uintptr_t kBackWindow = 0x57fea8, kDirtyAreas = 0x57febc;
 typedef void(__fastcall* DrawWindowFn)(uint8_t* win);
@@ -1021,6 +1049,14 @@ static void __fastcall draw_window_in_page(uint8_t* win) {
     *(Area**)kDirtyAreas = all;
 }
 
+static bool menu_page_open() {
+    int n = 0;
+    for (uint8_t* w = *(uint8_t**)kWindowList; w && n < 64; w = *(uint8_t**)(w + 0x51), n++)
+        for (const void* page : g_menu_pages)
+            if (w == page) return true;
+    return false;
+}
+
 static void __fastcall h_draw_window(uint8_t* win) {
     DrawWindowFn draw = draw_window_in_page;
     // The game's own checks: nothing is painted while redraws are only being collected.
@@ -1038,7 +1074,7 @@ static void __fastcall h_draw_window(uint8_t* win) {
         *(uint8_t**)(win + 0x4d) = next;
         backdrop(Backdrop::Save);
     } else {
-        backdrop(Backdrop::Restore);
+        backdrop(menu_page_open() ? Backdrop::Black : Backdrop::Restore);
     }
 }
 
