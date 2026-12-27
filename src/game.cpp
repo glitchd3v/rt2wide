@@ -853,6 +853,100 @@ static void station_rows_in_page_coords() {
     log_line("Game: station list rows given page coordinates");
 }
 
+// The campaign's scenario page (campaign.win) is a view 1024 wide onto a picture of three
+// stations, 3071 wide. On a larger screen these things need help:
+// - Choosing a scenario redraws its board at page coordinates instead of screen coordinates.
+// - The picture scrolls while the pointer is on a 6 pixel strip at the left or right of the
+//   page. Those are no longer the screen's edges, so the pointer overshoots them; anywhere
+//   beside the page counts as on the strip (game_map_mouse).
+// - It scrolls 128 pixels a frame, which on a current computer passes all three stations in
+//   0.2 s. It scrolls at a fixed speed instead.
+// - The texts of the options on a board are wrapped to the space left up to the page's right
+//   edge, so they wrap anew at every step while their board comes in from the right, as in the
+//   original. They keep their own width instead.
+static const uintptr_t kCampaignPage = 0x574ce8;
+static const uintptr_t kBoardRedrawCall = 0x40f9f4, kInvalidate = 0x502860;
+static const uintptr_t kCampaignEdgeJump = 0x401da2, kCampaignEdge = 0x410cc0;
+static const uintptr_t kCampaignScrollBy = 0x410bf0;
+static const uint8_t kCampaignScrollByCode[] = {0xA1, 0x04, 0x50, 0x56, 0x00, 0x56, 0x8D, 0x34, 0x08};
+static const int kCampaignStripTop = 6, kCampaignStripBottom = 761;
+static const int kCampaignSpeed = 1500;  // pixels per second
+enum { kEdgeRight = 2 };
+typedef void(__fastcall* InvalidateFn)(int left, int top, int right, int bottom, int);
+typedef void(__fastcall* CampaignScrollByFn)(int dx);
+static const uintptr_t kOptionTextCall = 0x5080fa, kDrawText = 0x4f3180;
+typedef void(__fastcall* DrawTextFn)(void* font, int, void* screen, const char* text, int x, int y, int w, int h,
+                                     int, int, int, int, int, int, int, int, int);
+
+// Draws the text of any option control (type 0x100: +0x8b text, +0x97 width).
+static void __fastcall h_option_text(void* font, int edx, void* screen, const char* text, int x, int y, int w, int h,
+                                     int a, int b, int c, int d, int e, int f, int g, int i, int j) {
+    const uint8_t* page = *(uint8_t**)kCampaignPage;
+    if (is_centred_page(page)) {
+        int n = 0;
+        for (const uint8_t* o = *(uint8_t**)(page + 0x61); o && n < 500; o = *(uint8_t**)(o + 0x57), n++)
+            if (*(const uint16_t*)(o + 0x06) == 0x100 && *(const char**)(o + 0x8b) == text) { w = *(const int*)(o + 0x97); break; }
+    }
+    ((DrawTextFn)kDrawText)(font, edx, screen, text, x, y, w, h, a, b, c, d, e, f, g, i, j);
+}
+
+static void __fastcall h_board_redraw(int left, int top, int right, int bottom, int a) {
+    const uint8_t* page = *(uint8_t**)kCampaignPage;
+    int ox = 0, oy = 0;
+    if (is_centred_page(page)) { ox = *(const int*)(page + 0x01); oy = *(const int*)(page + 0x05); }
+    ((InvalidateFn)kInvalidate)(left + ox, top + oy, right + ox, bottom + oy, a);
+}
+
+// Called again and again while the pointer is on a strip.
+static void __fastcall h_campaign_edge(int, int edge, int) {
+    static LARGE_INTEGER last, freq;
+    LARGE_INTEGER now;
+    if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&now);
+    int64_t step = (now.QuadPart - last.QuadPart) * kCampaignSpeed / freq.QuadPart;
+    if (step < 1) return;
+    // After a pause this is a new scroll; a slow frame moves no further than the game's own step.
+    if (!last.QuadPart || now.QuadPart - last.QuadPart > freq.QuadPart / 4) step = 1;
+    if (step > 128) step = 128;
+    last = now;
+    ((CampaignScrollByFn)kCampaignScrollBy)(edge == kEdgeRight ? (int)step : -(int)step);
+}
+
+static bool g_campaign_edges;
+
+void game_map_mouse(POINT* pt) {
+    if (!g_campaign_edges) return;
+    const uint8_t* page = *(uint8_t**)kCampaignPage;
+    if (!is_centred_page(page)) return;
+    int left = *(const int*)(page + 0x01), top = *(const int*)(page + 0x05);
+    if (pt->x >= left && pt->x < left + 1024) return;
+    int n = 0;
+    // Not under a dialog. The narration's movie window, a dot at (0,0), does not count.
+    for (const uint8_t* w = *(uint8_t**)kWindowList; w && n < 64; w = *(uint8_t**)(w + 0x51), n++) {
+        if (*(const int*)(w + 0x09) < 32) continue;
+        int x = pt->x - *(const int*)(w + 0x01), y = pt->y - *(const int*)(w + 0x05);
+        if (w != page && x >= 0 && y >= 0 && x < *(const int*)(w + 0x09) && y < *(const int*)(w + 0x0d)) return;
+    }
+    pt->x = pt->x < left ? left : left + 1023;
+    if (pt->y < top + kCampaignStripTop) pt->y = top + kCampaignStripTop;
+    if (pt->y > top + kCampaignStripBottom) pt->y = top + kCampaignStripBottom;
+}
+
+static void fix_campaign_page() {
+    if (!is_imm32(kBoardRedrawCall, kCallRel32, (uint32_t)(kInvalidate - (kBoardRedrawCall + 5))) ||
+        !is_imm32(kCampaignEdgeJump, kJmpRel32, (uint32_t)(kCampaignEdge - (kCampaignEdgeJump + 5))) ||
+        !is_imm32(kOptionTextCall, kCallRel32, (uint32_t)(kDrawText - (kOptionTextCall + 5))) ||
+        memcmp((void*)kCampaignScrollBy, kCampaignScrollByCode, sizeof(kCampaignScrollByCode)) != 0) {
+        log_line("Game: campaign page not recognised, left as is");
+        return;
+    }
+    patch_imm32(kBoardRedrawCall, (uint32_t)((uintptr_t)h_board_redraw - (kBoardRedrawCall + 5)));
+    patch_imm32(kCampaignEdgeJump, (uint32_t)((uintptr_t)h_campaign_edge - (kCampaignEdgeJump + 5)));
+    patch_imm32(kOptionTextCall, (uint32_t)((uintptr_t)h_option_text - (kOptionTextCall + 5)));
+    g_campaign_edges = true;
+    log_line("Game: campaign page redraws and scrolls on the whole screen");
+}
+
 // While a full-screen page is open the game hides mainwin (window +0x49 = 0), as the page covers
 // all of a 1024x768 screen. Around a centred page the old picture stays, and with nothing
 // drawing there a dialog dragged across it would leave a trail. The redraw (0x502200) draws the
@@ -897,8 +991,35 @@ static void backdrop(Backdrop what) {
     }
 }
 
-static void __fastcall h_draw_window(uint8_t* win) {
+// Draws a window, a centred page only within its own area. Pages can have controls partly or
+// wholly beside them (the campaign's scenario boards while scrolling), which used to be off the screen.
+static void __fastcall draw_window_in_page(uint8_t* win) {
+    struct Area { int left, top, right, bottom; Area* next; };
+    static_assert(sizeof(Area) == 0x14, "layout of the game's areas");
+    static Area areas[256];
     DrawWindowFn draw = (DrawWindowFn)kDrawWindow;
+    if (!is_centred_page(win)) { draw(win); return; }
+    int x0 = *(int*)(win + 0x01), y0 = *(int*)(win + 0x05), x1 = x0 + 1023, y1 = y0 + 767;
+    Area* all = *(Area**)kDirtyAreas;
+    Area* inside = nullptr;
+    int n = 0;
+    for (const Area* a = all; a; a = a->next) {
+        if (n == 256) { draw(win); return; }
+        Area c = {a->left > x0 ? a->left : x0, a->top > y0 ? a->top : y0,
+                  a->right < x1 ? a->right : x1, a->bottom < y1 ? a->bottom : y1, nullptr};
+        if (c.left > c.right || c.top > c.bottom) continue;
+        areas[n] = c;
+        if (inside) areas[n - 1].next = &areas[n]; else inside = &areas[0];
+        n++;
+    }
+    if (!inside) return;
+    *(Area**)kDirtyAreas = inside;
+    draw(win);
+    *(Area**)kDirtyAreas = all;
+}
+
+static void __fastcall h_draw_window(uint8_t* win) {
+    DrawWindowFn draw = draw_window_in_page;
     // The game's own checks: nothing is painted while redraws are only being collected.
     bool paints = !*(int*)0x57b3d4 && !*(int*)0x57b3e0 && !*(int*)0x57b3b8;
     if (win != *(uint8_t**)kBackWindow || !paints) { draw(win); return; }
@@ -1023,6 +1144,7 @@ void game_on_display_probe() {
         page_events_in_page_coords();
         page_draws_in_page_coords();
         station_rows_in_page_coords();
+        fix_campaign_page();
         keep_backdrop_of_pages();
     }
 }

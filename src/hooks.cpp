@@ -28,7 +28,7 @@ void hooks_override_cursor(const POINT* pt) {
 }
 
 static BOOL WINAPI h_GetCursorPos(LPPOINT pt) {
-    if (g_cursor_override && pt) { *pt = g_cursor; return TRUE; }
+    if (g_cursor_override && pt) { *pt = g_cursor; game_map_mouse(pt); return TRUE; }
     BOOL r = o_GetCursorPos(pt);
     if (r && pt) presenter_map_screen(pt);
     return r;

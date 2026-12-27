@@ -95,6 +95,8 @@ bool game_verified();
 void game_on_display_probe();
 void game_log_settings(const char* when);
 void game_dump_layout();
+// Last step of mapping the mouse to the logical screen, for pages that treat its edges specially.
+void game_map_mouse(POINT* pt);
 // Called after Smacker has decoded a frame of any movie.
 void game_movie_frame(const void* smk);
 

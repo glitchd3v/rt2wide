@@ -115,6 +115,7 @@ bool presenter_map_client(POINT* pt) {
     int y = (int)((int64_t)(pt->y - v.y) * v.lh / v.h);
     pt->x = x < 0 ? 0 : (x >= v.lw ? v.lw - 1 : x);
     pt->y = y < 0 ? 0 : (y >= v.lh ? v.lh - 1 : y);
+    game_map_mouse(pt);
     return true;
 }
 
