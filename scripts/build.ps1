@@ -9,8 +9,14 @@ $src = Join-Path $Root 'src'
 $sources = Get-ChildItem $src -Filter *.cpp | ForEach-Object { $_.FullName }
 $out = Join-Path $BuildDir 'ddraw.dll'
 
-Write-Step "Building $out"
-& $cxx -std=c++17 -O2 -Wall -Wno-unused-function -Wno-missing-exception-spec -fno-exceptions -fno-rtti -shared -static `
+# Goes into the log, so that it shows which version is running. Needs git; without it, 'unknown'.
+$build = $null
+try { $build = & git -C $Root describe --tags --always --dirty 2>$null } catch { }
+if (-not $build) { $build = 'unknown' }
+
+Write-Step "Building $out ($build)"
+& $cxx -std=c++17 -O2 -Wall -Wno-unused-function -Wno-missing-exception-spec -fno-exceptions -fno-rtti -shared -static -s `
+    "-DRT2WIDE_BUILD=$build" `
     -o $out @sources (Join-Path $src 'ddraw.def') `
     -luser32 -lgdi32 -lopengl32 -ldxguid
 if ($LASTEXITCODE -ne 0) { throw "Build failed." }

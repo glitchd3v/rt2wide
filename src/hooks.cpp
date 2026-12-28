@@ -8,6 +8,8 @@
 typedef BOOL(WINAPI* GetCursorPosFn)(LPPOINT);
 typedef BOOL(WINAPI* PointFn)(HWND, LPPOINT);
 typedef BOOL(WINAPI* RectFn)(HWND, LPRECT);
+typedef BOOL(WINAPI* InvalidateRectFn)(HWND, const RECT*, BOOL);
+typedef HDC(WINAPI* BeginPaintFn)(HWND, LPPAINTSTRUCT);
 typedef int(WINAPI* GetDeviceCapsFn)(HDC, int);
 typedef ATOM(WINAPI* RegisterClassAFn)(const WNDCLASSA*);
 typedef uint32_t(WINAPI* SmackDoFrameFn)(void*);
@@ -15,6 +17,8 @@ typedef uint32_t(WINAPI* SmackDoFrameFn)(void*);
 static GetCursorPosFn o_GetCursorPos;
 static PointFn o_ScreenToClient, o_ClientToScreen;
 static RectFn o_GetClientRect, o_GetWindowRect;
+static InvalidateRectFn o_InvalidateRect;
+static BeginPaintFn o_BeginPaint;
 static GetDeviceCapsFn o_GetDeviceCaps;
 static RegisterClassAFn o_RegisterClassA;
 static SmackDoFrameFn o_SmackDoFrame;
@@ -54,6 +58,32 @@ static BOOL WINAPI h_GetWindowRect(HWND hwnd, LPRECT rc) {
     int lw, lh;
     if (rc && presenter_owns(hwnd, &lw, &lh)) { SetRect(rc, 0, 0, lw, lh); return TRUE; }
     return o_GetWindowRect(hwnd, rc);
+}
+
+// The game has Windows repaint the area it has drawn, and then copies to the screen the area that
+// Windows reports. Windows leaves out what lies beyond the real window, but the logical window can be
+// larger than that, so the area is kept here instead.
+static RECT g_to_paint;
+
+static BOOL WINAPI h_InvalidateRect(HWND hwnd, const RECT* rc, BOOL erase) {
+    int lw, lh;
+    if (!presenter_owns(hwnd, &lw, &lh)) return o_InvalidateRect(hwnd, rc, erase);
+    RECT all = {0, 0, lw, lh}, area = all;
+    if (rc && !IntersectRect(&area, rc, &all)) return TRUE;
+    UnionRect(&g_to_paint, &g_to_paint, &area);
+    return o_InvalidateRect(hwnd, nullptr, erase);
+}
+
+static HDC WINAPI h_BeginPaint(HWND hwnd, LPPAINTSTRUCT ps) {
+    HDC hdc = o_BeginPaint(hwnd, ps);
+    int lw, lh;
+    if (hdc && ps && presenter_owns(hwnd, &lw, &lh)) {
+        // Empty when it was Windows that wanted a repaint.
+        if (IsRectEmpty(&g_to_paint)) SetRect(&ps->rcPaint, 0, 0, lw, lh);
+        else ps->rcPaint = g_to_paint;
+        SetRectEmpty(&g_to_paint);
+    }
+    return hdc;
 }
 
 // The game only offers its windowed mode on a 16-bit desktop; our surfaces are 16-bit
@@ -139,6 +169,8 @@ void hooks_install() {
         {"USER32.dll", "ClientToScreen", (void*)h_ClientToScreen, (void**)&o_ClientToScreen},
         {"USER32.dll", "GetClientRect", (void*)h_GetClientRect, (void**)&o_GetClientRect},
         {"USER32.dll", "GetWindowRect", (void*)h_GetWindowRect, (void**)&o_GetWindowRect},
+        {"USER32.dll", "InvalidateRect", (void*)h_InvalidateRect, (void**)&o_InvalidateRect},
+        {"USER32.dll", "BeginPaint", (void*)h_BeginPaint, (void**)&o_BeginPaint},
         {"USER32.dll", "RegisterClassA", (void*)h_RegisterClassA, (void**)&o_RegisterClassA},
         {"GDI32.dll", "GetDeviceCaps", (void*)h_GetDeviceCaps, (void**)&o_GetDeviceCaps},
         {"smackw32.dll", "_SmackDoFrame@4", (void*)h_SmackDoFrame, (void**)&o_SmackDoFrame},

@@ -64,12 +64,13 @@ Close the game and run `ROLLBACK.cmd`. It removes the mod's files, restores any 
 | `[rt2wide] enabled` | `1` | `0` passes everything through to Windows' own DirectDraw, as if the mod were not installed |
 | `[display] mode` | `wide` | `wide` runs the game at a screen shape matching your monitor, so more of the map is visible; `classic` is the normal 1024x768 picture, scaled up with black bars at the sides |
 | `[display] width`, `height` | `0`, `0` | Size the game draws at in wide mode. `height=0` uses the monitor's height, minimum 768; `width=0` derives the width from the monitor shape. A lower `height` gives a larger interface and a softer, scaled-up map |
-| `[display] renderer` | `opengl` | `opengl`, or `gdi` as a fallback if OpenGL misbehaves |
+| `[display] renderer` | `opengl` | `opengl`, or `gdi` as a fallback if OpenGL misbehaves. Without a graphics driver that offers OpenGL, `gdi` is used automatically |
 | `[display] scaling` | `aspect` | `aspect` is as large as fits without distortion, `integer` uses whole-number scales only (sharpest, smaller picture), `stretch` fills the screen with distortion |
 | `[display] cinematics` | `fit` | Full-screen movies in wide mode: `fit` shows the whole picture as large as possible with black bars, `crop` fills the screen and cuts off what does not fit, `stretch` fills the screen with distortion, `center` keeps the original 640x480 size |
-| `[display] scanlines` | `0` | The campaign movies were made with a black line under every picture line. In wide mode, `0` fills these lines for a brighter picture, `1` keeps them for the original look |
+| `[display] scanlines` | `1` | The campaign movies were made with a black line under every picture line. In wide mode, `0` fills these lines for a brighter picture, `1` keeps them for the original look |
 | `[display] filter` | `linear` | `linear` is smooth, `nearest` is sharp and blocky |
 | `[display] vsync` | `1` | `0` turns vertical sync off (OpenGL renderer only) |
+| `[display] lock_mouse` | `0` | `1` = with more than one monitor, keeps the mouse on the game's monitor while the game is active, so that scrolling at the screen edges works |
 | `[debug] log` | `1` | Writes `rt2wide.log` in the game folder; `0` turns it off |
 | `[debug] trace_limit` | `25` | How many times each traced call is written to the log before it is only counted |
 

@@ -6,6 +6,13 @@ typedef HRESULT(WINAPI* DirectDrawCreateFn)(GUID*, LPDIRECTDRAW*, IUnknown*);
 typedef HRESULT(WINAPI* DirectDrawCreateClipperFn)(DWORD, LPDIRECTDRAWCLIPPER*, IUnknown*);
 typedef HRESULT(WINAPI* DirectDrawEnumerateAFn)(LPDDENUMCALLBACKA, LPVOID);
 
+// Set by scripts/build.ps1 to the git tag or commit.
+#ifndef RT2WIDE_BUILD
+#define RT2WIDE_BUILD unknown
+#endif
+#define TEXT_OF_(x) #x
+#define TEXT_OF(x) TEXT_OF_(x)
+
 // With enabled=0 the mod steps aside and the game talks to Windows' own DirectDraw.
 static FARPROC system_ddraw(const char* name) {
     static HMODULE mod;
@@ -26,8 +33,12 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
         config_load();
         log_open();
         presenter_init();
+        // Without this Windows reports a smaller monitor if its display scaling is above 100%, and
+        // enlarges the finished picture.
+        if (g_cfg.enabled) SetProcessDPIAware();
         char exe[MAX_PATH];
         GetModuleFileNameA(nullptr, exe, MAX_PATH);
+        log_line("rt2wide build %s of %s", TEXT_OF(RT2WIDE_BUILD), __DATE__);
         log_line("rt2wide loaded into %s (enabled=%d, mode=%s)", exe, (int)g_cfg.enabled, g_cfg.wide ? "wide" : "classic");
         // The game probes the desktop before it ever calls DirectDrawCreate.
         if (g_cfg.enabled) hooks_install();

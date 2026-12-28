@@ -39,14 +39,16 @@ void config_load() {
     else if (ini_equals("display", "cinematics", "fit", "stretch", path)) g_cfg.cinematics = Cinematics::Stretch;
     else if (ini_equals("display", "cinematics", "fit", "crop", path)) g_cfg.cinematics = Cinematics::Crop;
     else g_cfg.cinematics = Cinematics::Fit;
-    g_cfg.scanlines = GetPrivateProfileIntA("display", "scanlines", 0, path) != 0;
+    g_cfg.scanlines = GetPrivateProfileIntA("display", "scanlines", 1, path) != 0;
     g_cfg.linear_filter = !ini_equals("display", "filter", "linear", "nearest", path);
     g_cfg.vsync = GetPrivateProfileIntA("display", "vsync", 1, path) != 0;
+    g_cfg.lock_mouse = GetPrivateProfileIntA("display", "lock_mouse", 0, path) != 0;
     g_cfg.wide = !ini_equals("display", "mode", "wide", "classic", path);
     g_cfg.wide_w = GetPrivateProfileIntA("display", "width", 0, path);
     g_cfg.wide_h = GetPrivateProfileIntA("display", "height", 0, path);
     if (g_cfg.wide_h && g_cfg.wide_h < 768) g_cfg.wide_h = 768;
     if (g_cfg.wide_w && g_cfg.wide_w < 1024) g_cfg.wide_w = 1024;
+    g_cfg.wide_w &= ~7;  // the game slants the picture at widths that aren't even
     g_cfg.log = GetPrivateProfileIntA("debug", "log", 1, path) != 0;
     g_cfg.trace_limit = GetPrivateProfileIntA("debug", "trace_limit", 25, path);
     GetPrivateProfileStringA("debug", "dump_dir", "", g_cfg.dump_dir, sizeof(g_cfg.dump_dir), path);

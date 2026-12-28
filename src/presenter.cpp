@@ -19,6 +19,9 @@ static HWND g_hwnd;
 static WNDPROC g_orig_proc;
 static bool g_borderless;
 static RECT g_monitor;
+// The window is this much taller than the monitor, below its lower edge. When a window covers the
+// monitor exactly, graphics drivers can show OpenGL on it directly, without the windows on top.
+static const int kBelowMonitor = 1;
 static Surface* g_primary;
 static volatile LONG g_lw, g_lh;
 static volatile LONG g_dirty;
@@ -90,13 +93,24 @@ static Viewport compute_viewport(int cw, int ch, int lw, int lh) {
     return v;
 }
 
+// Size of the window's part that is on the monitor, and of the part below it.
+static bool visible_client(HWND hwnd, int* cw, int* ch, int* below) {
+    RECT rc;
+    if (!GetClientRect(hwnd, &rc)) return false;
+    *cw = rc.right - rc.left;
+    *ch = rc.bottom - rc.top;
+    *below = g_borderless && *ch > kBelowMonitor ? kBelowMonitor : 0;
+    *ch -= *below;
+    return true;
+}
+
 bool presenter_viewport(Viewport* out) {
     HWND hwnd = g_hwnd;
     int lw = g_lw, lh = g_lh;
     if (!hwnd || !lw || !lh) return false;
-    RECT rc;
-    if (!GetClientRect(hwnd, &rc)) return false;
-    *out = compute_viewport(rc.right - rc.left, rc.bottom - rc.top, lw, lh);
+    int cw, ch, below;
+    if (!visible_client(hwnd, &cw, &ch, &below)) return false;
+    *out = compute_viewport(cw, ch, lw, lh);
     return true;
 }
 
@@ -243,6 +257,13 @@ static bool gl_init(HDC hdc, GlState* gl) {
     pfd.iLayerType = PFD_MAIN_PLANE;
     if (GetPixelFormat(hdc) == 0) {
         int fmt = ChoosePixelFormat(hdc, &pfd);
+        PIXELFORMATDESCRIPTOR got;
+        if (fmt && DescribePixelFormat(hdc, fmt, sizeof(got), &got) && (got.dwFlags & PFD_GENERIC_FORMAT) &&
+            !(got.dwFlags & PFD_GENERIC_ACCELERATED)) {
+            // Windows' own OpenGL 1.1, which can't show 16-bit pictures or ones above 1024x1024.
+            log_line("Presenter: no graphics driver with OpenGL");
+            return false;
+        }
         if (!fmt || !SetPixelFormat(hdc, fmt, &pfd)) {
             log_line("Presenter: SetPixelFormat failed (%lu)", GetLastError());
             return false;
@@ -273,7 +294,7 @@ static void gl_shutdown(GlState* gl) {
     *gl = GlState();
 }
 
-static void gl_draw(HDC hdc, GlState* gl, const Frame& f, int cw, int ch, const Viewport& v) {
+static void gl_draw(HDC hdc, GlState* gl, const Frame& f, int cw, int ch, int below, const Viewport& v) {
     glBindTexture(GL_TEXTURE_2D, gl->tex);
     bool realloc_tex = gl->tw != f.w || gl->th != f.h || gl->tbpp != f.bpp;
     if (realloc_tex) {
@@ -316,7 +337,7 @@ static void gl_draw(HDC hdc, GlState* gl, const Frame& f, int cw, int ch, const 
     }
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
 
-    glViewport(0, 0, cw, ch);
+    glViewport(0, below, cw, ch);  // counted from the lower edge of the window
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     glMatrixMode(GL_PROJECTION);
@@ -364,6 +385,7 @@ static DWORD WINAPI render_thread(void*) {
     bool use_gl = g_cfg.renderer == Renderer::OpenGL && gl_init(hdc, &gl);
     log_line("Presenter: rendering with %s, scaling=%d, linear=%d", use_gl ? "OpenGL" : "GDI", (int)g_cfg.scaling,
              (int)g_cfg.linear_filter);
+    game_show_renderer(use_gl ? Renderer::OpenGL : Renderer::Gdi);
     Frame frame;
     DWORD last = 0, last_dump = GetTickCount();
     while (!g_quit) {
@@ -372,20 +394,18 @@ static DWORD WINAPI render_thread(void*) {
         bool dirty = InterlockedExchange(&g_dirty, 0) != 0;
         DWORD now = GetTickCount();
         if (!dirty && now - last < 500) continue;
+        int cw, ch, below;
+        if (!visible_client(hwnd, &cw, &ch, &below) || cw <= 0 || ch <= 0) continue;  // minimised
         if (!snapshot(&frame)) continue;
         bool timed = g_cfg.dump_every_ms > 0 && now - last_dump >= (DWORD)g_cfg.dump_every_ms;
         if (InterlockedExchange(&g_dump_now, 0) || timed) {
             dump_frame(frame);
             last_dump = now;
         }
-        RECT rc;
-        GetClientRect(hwnd, &rc);
-        int cw = rc.right - rc.left, ch = rc.bottom - rc.top;
-        if (cw <= 0 || ch <= 0) continue;
         Viewport v = compute_viewport(cw, ch, frame.w, frame.h);
         TRACE("Presenter::frame", "%dx%dx%d -> client %dx%d, image at (%d,%d) %dx%d", frame.w, frame.h, frame.bpp, cw,
               ch, v.x, v.y, v.w, v.h);
-        if (use_gl) gl_draw(hdc, &gl, frame, cw, ch, v);
+        if (use_gl) gl_draw(hdc, &gl, frame, cw, ch, below, v);
         else gdi_draw(hdc, frame, cw, ch, v);
         last = now;
     }
@@ -413,6 +433,30 @@ void presenter_shutdown() { stop_thread(); }
 static const LONG kFrameStyles = WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_BORDER | WS_DLGFRAME;
 static const LONG kFrameExStyles = WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE | WS_EX_WINDOWEDGE;
 
+static RECT monitor_of(HWND hwnd) {
+    MONITORINFO mi = {sizeof(mi)};
+    GetMonitorInfoA(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mi);
+    return mi.rcMonitor;
+}
+
+static void cover_monitor(HWND hwnd, HWND after, UINT flags) {
+    SetWindowPos(hwnd, after, g_monitor.left, g_monitor.top, g_monitor.right - g_monitor.left,
+                 g_monitor.bottom - g_monitor.top + kBelowMonitor, flags);
+}
+
+// Keeps the pointer on the game's monitor while the game is active. Windows drops this at times,
+// for example when another window comes to the front, so it is checked again on mouse messages.
+static void update_mouse_lock(HWND hwnd, bool active) {
+    static bool locked;
+    if (g_cfg.lock_mouse && active && g_borderless && GetForegroundWindow() == hwnd && !IsIconic(hwnd)) {
+        RECT now;
+        if (!GetClipCursor(&now) || !EqualRect(&now, &g_monitor)) locked = ClipCursor(&g_monitor) != 0;
+    } else if (locked) {
+        ClipCursor(nullptr);
+        locked = false;
+    }
+}
+
 static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_WINDOWPOSCHANGING:
@@ -422,7 +466,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 pos->x = g_monitor.left;
                 pos->y = g_monitor.top;
                 pos->cx = g_monitor.right - g_monitor.left;
-                pos->cy = g_monitor.bottom - g_monitor.top;
+                pos->cy = g_monitor.bottom - g_monitor.top + kBelowMonitor;
                 pos->flags &= ~(SWP_NOMOVE | SWP_NOSIZE);
             }
         }
@@ -439,6 +483,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_RBUTTONDBLCLK:
     case WM_MBUTTONDOWN: case WM_MBUTTONUP: case WM_MBUTTONDBLCLK:
     case WM_XBUTTONDOWN: case WM_XBUTTONUP: case WM_XBUTTONDBLCLK: {
+        update_mouse_lock(hwnd, true);
         POINT pt = {(short)LOWORD(lp), (short)HIWORD(lp)};
         if (presenter_map_client(&pt)) lp = MAKELPARAM(pt.x, pt.y);
         break;
@@ -460,13 +505,31 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         presenter_mark_dirty();
         break;
     case WM_PAINT:
-    case WM_ACTIVATEAPP:
+        // What the game draws in response marks the picture as new by itself. While minimised it
+        // leaves the request open, so that Windows would send it again and again.
+        if (g_borderless && IsIconic(hwnd)) { ValidateRect(hwnd, nullptr); return 0; }
+        break;
     case WM_DISPLAYCHANGE:
+        if (g_borderless) {
+            g_monitor = monitor_of(hwnd);
+            log_line("Presenter: monitor is now at (%ld,%ld) %ldx%ld", g_monitor.left, g_monitor.top,
+                     g_monitor.right - g_monitor.left, g_monitor.bottom - g_monitor.top);
+            if (!IsIconic(hwnd)) cover_monitor(hwnd, nullptr, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            update_mouse_lock(hwnd, true);
+        }
         presenter_mark_dirty();
+        break;
+    case WM_ACTIVATEAPP:
+        update_mouse_lock(hwnd, wp != FALSE);
+        presenter_mark_dirty();
+        break;
+    case WM_SETFOCUS:
+        update_mouse_lock(hwnd, true);
         break;
     case WM_DESTROY: {
         log_line("Presenter: game window destroyed");
         stop_thread();
+        update_mouse_lock(hwnd, false);
         g_borderless = false;
         WNDPROC orig = g_orig_proc;
         SetWindowLongPtrA(hwnd, GWLP_WNDPROC, (LONG_PTR)orig);
@@ -478,9 +541,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 static void make_borderless(HWND hwnd) {
-    MONITORINFO mi = {sizeof(mi)};
-    GetMonitorInfoA(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mi);
-    g_monitor = mi.rcMonitor;
+    g_monitor = monitor_of(hwnd);
     if (GetMenu(hwnd)) {
         log_line("Presenter: removing window menu");
         SetMenu(hwnd, nullptr);
@@ -488,14 +549,14 @@ static void make_borderless(HWND hwnd) {
     g_borderless = true;
     SetWindowLongA(hwnd, GWL_STYLE, (GetWindowLongA(hwnd, GWL_STYLE) & ~kFrameStyles) | WS_POPUP | WS_VISIBLE);
     SetWindowLongA(hwnd, GWL_EXSTYLE, GetWindowLongA(hwnd, GWL_EXSTYLE) & ~kFrameExStyles);
-    SetWindowPos(hwnd, HWND_TOP, g_monitor.left, g_monitor.top, g_monitor.right - g_monitor.left,
-                 g_monitor.bottom - g_monitor.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
+    cover_monitor(hwnd, HWND_TOP, SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
     if (!g_thread) {
         // Black until the render thread has a first frame; starting OpenGL can take a second.
         HDC hdc = GetDC(hwnd);
-        PatBlt(hdc, 0, 0, g_monitor.right - g_monitor.left, g_monitor.bottom - g_monitor.top, BLACKNESS);
+        PatBlt(hdc, 0, 0, g_monitor.right - g_monitor.left, g_monitor.bottom - g_monitor.top + kBelowMonitor, BLACKNESS);
         ReleaseDC(hwnd, hdc);
     }
+    update_mouse_lock(hwnd, true);
     log_line("Presenter: window %p now borderless at (%ld,%ld) %ldx%ld", hwnd, g_monitor.left, g_monitor.top,
              g_monitor.right - g_monitor.left, g_monitor.bottom - g_monitor.top);
 }

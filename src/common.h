@@ -17,9 +17,10 @@ struct Config {
     Renderer renderer = Renderer::OpenGL;
     Scaling scaling = Scaling::Aspect;
     Cinematics cinematics = Cinematics::Fit;
-    bool scanlines = false;  // black lines over the campaign movies, as in the original
+    bool scanlines = true;   // black lines over the campaign movies, as in the original
     bool linear_filter = true;
     bool vsync = true;
+    bool lock_mouse = false;  // keep the pointer on the game's monitor while the game is active
     // wide: run the game in its own resizable windowed mode at a monitor-shaped logical size.
     // Otherwise it keeps its fixed 1024x768 full-screen mode and the picture is scaled.
     bool wide = true;
@@ -95,6 +96,8 @@ void hooks_override_cursor(const POINT* pt);
 bool game_verified();
 void game_on_display_probe();
 void game_log_settings(const char* when);
+// Adds "rt2wide" and the renderer to the version number in the main menu (wide mode only).
+void game_show_renderer(Renderer renderer);
 void game_dump_layout();
 // Last step of mapping the mouse to the logical screen, for pages that treat its edges specially.
 void game_map_mouse(POINT* pt);

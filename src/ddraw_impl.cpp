@@ -272,9 +272,18 @@ void Surface::copy_from(Surface* src, RECT d, RECT s, bool keyed, DWORD key) {
     free(temp);
 }
 
+// The game draws each picture out of sight and then copies it to the screen surface. Keeps the
+// render thread from showing that surface halfway through the copy, which vsync can't prevent.
+struct VisibleWrite {
+    const bool visible;
+    explicit VisibleWrite(const Surface* s) : visible(s->is_visible()) { if (visible) presenter_lock(); }
+    ~VisibleWrite() { if (visible) presenter_unlock(); }
+};
+
 HRESULT Surface::Blt(LPRECT dstRect, LPDIRECTDRAWSURFACE3 srcIface, LPRECT srcRect, DWORD flags, LPDDBLTFX fx) {
     TRACE("Surface::Blt", "%p dst=%s src=%p srcRect=%s flags=%08lX", this, rect_str(dstRect), srcIface,
           rect_str(srcRect), flags);
+    VisibleWrite write(this);
     RECT d = dstRect ? *dstRect : RECT{0, 0, w, h};
     Surface* src = srcIface ? as_surface(srcIface) : nullptr;
 
@@ -310,6 +319,7 @@ HRESULT Surface::BltFast(DWORD x, DWORD y, LPDIRECTDRAWSURFACE3 srcIface, LPRECT
     RECT s = srcRect ? *srcRect : RECT{0, 0, src->w, src->h};
     RECT d = {(LONG)x, (LONG)y, (LONG)x + (s.right - s.left), (LONG)y + (s.bottom - s.top)};
     bool keyed = (trans & DDBLTFAST_SRCCOLORKEY) && src->has_src_key;
+    VisibleWrite write(this);
     copy_from(src, d, s, keyed, src->src_key);
     if (is_visible()) presenter_mark_dirty();
     return DD_OK;

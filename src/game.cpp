@@ -1245,12 +1245,28 @@ static void fix_minimap_grain(int dy) {
     log_line("Game: minimap grain follows the panel");
 }
 
+// The main menu formats its version text from "1.56" each time it opens; this is the push of its address.
+static const uintptr_t kVersionPush = 0x4ba110, kVersionText = 0x55b0f8;
+
+void game_show_renderer(Renderer renderer) {
+    static char text[40];
+    if (!g_cfg.wide || !game_verified()) return;
+    if (!text[0] && (!is_imm32(kVersionPush, kPushImm32, kVersionText) || strcmp((const char*)kVersionText, "1.56") != 0)) {
+        log_line("Game: version text not recognised, left as is");
+        return;
+    }
+    snprintf(text, sizeof(text), "%s - rt2wide (%s)", (const char*)kVersionText,
+             renderer == Renderer::OpenGL ? "OpenGL" : "GDI");
+    patch_imm32(kVersionPush, (uint32_t)(uintptr_t)text);
+}
+
 // Runs inside the game's display probe, after the settings defaults are set and before a
 // mode is chosen. Mode 0 is the game's own resizable window; its size is taken from +0x10/+0x14.
 void game_on_display_probe() {
     static bool done;
     if (done || !g_cfg.wide || !game_verified()) return;
     done = true;
+    game_show_renderer(g_cfg.renderer);
     uint8_t* s = settings();
     if (!s) { log_line("Game: settings not allocated at display probe, staying in classic mode"); return; }
     game_log_settings("before");
